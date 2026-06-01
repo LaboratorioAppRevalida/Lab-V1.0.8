@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
 import { useLocation } from "wouter";
 import {
@@ -13,6 +13,7 @@ import {
   BarChart2,
   WifiOff,
   RefreshCw,
+  ChevronDown,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -27,7 +28,10 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useTraining, type SavedSession, type Role } from "@/contexts/TrainingContext";
 import { useAuth } from "@/contexts/AuthContext";
+import { fetchSessionsPage } from "@/lib/sessionService";
 import { toast } from "sonner";
+
+const PAGE_SIZE = 10;
 
 type AreaFilter = "Todas" | "CM" | "CIR" | "PE" | "GO" | "MF";
 type RoleFilter = "Todos" | "medico" | "paciente";
@@ -98,23 +102,77 @@ function titleMatchesArea(title: string, areaFull: string): boolean {
 }
 
 export default function Progresso() {
+  // ── Context data (stats + gamification) ───────────────────────────────────
   const { history, isLoadingHistory, repeatStation, hasNetworkError, retryLoad } = useTraining();
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const [, setLocation] = useLocation();
+
+  // ── Filter state ──────────────────────────────────────────────────────────
   const [areaFilter, setAreaFilter] = useState<AreaFilter>("Todas");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("Todos");
 
-  const filtered = useMemo(() => {
-    return history.filter((s) => {
-      if (areaFilter !== "Todas") {
-        const wanted = AREA_LABEL_TO_FULL[areaFilter];
-        if (!titleMatchesArea(s.checklistTitle, wanted)) return false;
-      }
-      if (roleFilter !== "Todos" && s.role !== roleFilter) return false;
-      return true;
-    });
-  }, [history, areaFilter, roleFilter]);
+  // ── Paginated history list state ──────────────────────────────────────────
+  // Separate from the context `history` which is used for stats + gamification.
+  // These values track only the list displayed in the "Histórico" section.
+  const [pagedItems, setPagedItems] = useState<SavedSession[]>([]);
+  const [listPage, setListPage] = useState(0);
+  const [listHasMore, setListHasMore] = useState(false);
+  const [listTotalCount, setListTotalCount] = useState(0);
+  const [isLoadingList, setIsLoadingList] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
 
+  const userId = user?.id ?? null;
+
+  // ── Server-side paginated fetch ────────────────────────────────────────────
+  // Role and area are passed to Supabase so only relevant rows travel the wire.
+  // Each call uses .range(from, to) + count:'exact' — no full-table scan on
+  // the client side, constant O(pageSize) DOM updates instead of O(totalRows).
+  const loadPage = useCallback(
+    async (uid: string, page: number, role: RoleFilter, area: AreaFilter, append: boolean) => {
+      const roleArg = role !== "Todos" ? (role as Role) : undefined;
+      const areaArg = area !== "Todas" ? AREA_LABEL_TO_FULL[area as Exclude<AreaFilter, "Todas">] : undefined;
+
+      try {
+        const result = await fetchSessionsPage(uid, page, PAGE_SIZE, roleArg, areaArg);
+        setPagedItems((prev) => append ? [...prev, ...result.data] : result.data);
+        setListHasMore(result.hasMore);
+        setListTotalCount(result.totalCount);
+      } catch (e) {
+        console.warn("[Progresso] fetchSessionsPage error:", e);
+      }
+    },
+    [],
+  );
+
+  // Reset and re-fetch when userId or either filter changes
+  useEffect(() => {
+    if (!userId) {
+      setPagedItems([]);
+      setListPage(0);
+      setListHasMore(false);
+      setListTotalCount(0);
+      return;
+    }
+    setPagedItems([]);
+    setListPage(0);
+    setIsLoadingList(true);
+    loadPage(userId, 0, roleFilter, areaFilter, false).finally(() => {
+      setIsLoadingList(false);
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId, roleFilter, areaFilter]);
+
+  const handleLoadMore = useCallback(() => {
+    if (!userId || !listHasMore || isLoadingMore) return;
+    const nextPage = listPage + 1;
+    setListPage(nextPage);
+    setIsLoadingMore(true);
+    loadPage(userId, nextPage, roleFilter, areaFilter, true).finally(() => {
+      setIsLoadingMore(false);
+    });
+  }, [userId, listHasMore, isLoadingMore, listPage, roleFilter, areaFilter, loadPage]);
+
+  // ── Stats — use full context history (unchanged, safe for gamification) ────
   const stats = useMemo(() => {
     if (history.length === 0) {
       return { media: 0, semana: 0, constancia: profile?.streak_atual ?? 0 };
@@ -151,6 +209,7 @@ export default function Progresso() {
       }));
   }, [history]);
 
+  // ── Handlers ──────────────────────────────────────────────────────────────
   const handleRepeat = (s: SavedSession) => {
     if (!s.checklistId) {
       toast.error("Esta estação não pode ser repetida (dados históricos incompletos).");
@@ -209,7 +268,7 @@ export default function Progresso() {
         </div>
       )}
 
-      {/* RESUMO GERAL */}
+      {/* RESUMO GERAL — uses full context history, unchanged */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <StatCard
           icon={<TrendingUp className="w-4 h-4" />}
@@ -233,7 +292,7 @@ export default function Progresso() {
         />
       </div>
 
-      {/* CONTADORES DE SESSÕES */}
+      {/* CONTADORES DE SESSÕES — uses full context history, unchanged */}
       {history.length > 0 && (
         <Card className="rounded-2xl p-5 border-border/60 backdrop-blur-md bg-card/70">
           <div className="flex items-center gap-2 mb-4">
@@ -254,7 +313,7 @@ export default function Progresso() {
               },
               {
                 label: "Total",
-                value: history.length,
+                value: listTotalCount > history.length ? listTotalCount : history.length,
                 tone: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-300",
               },
             ].map(({ label, value, tone }) => (
@@ -272,7 +331,7 @@ export default function Progresso() {
         </Card>
       )}
 
-      {/* MÉDIA POR ÁREA */}
+      {/* MÉDIA POR ÁREA — uses full context history, unchanged */}
       {areaStats.length > 0 && (
         <Card className="rounded-2xl p-5 border-border/60 backdrop-blur-md bg-card/70">
           <div className="flex items-center gap-2 mb-4">
@@ -312,7 +371,7 @@ export default function Progresso() {
         </Card>
       )}
 
-      {/* GRÁFICO */}
+      {/* GRÁFICO — uses full context history, unchanged */}
       <Card className="rounded-2xl p-5 border-border/60 backdrop-blur-md bg-card/70">
         <div className="flex items-center justify-between mb-4">
           <div>
@@ -379,13 +438,24 @@ export default function Progresso() {
         </div>
       </Card>
 
-      {/* HISTÓRICO */}
+      {/* ── HISTÓRICO PAGINADO ─────────────────────────────────────────────────
+          The list below uses its own server-side paginated state (pagedItems).
+          Only PAGE_SIZE rows are fetched per request using .range(from, to) +
+          count:'exact'. Role and area filters are applied at the DB layer so
+          every returned row is relevant — no wasted bytes or hidden DOM nodes.
+
+          The stats cards, area bars, and evolution chart above continue to use
+          the full `history` array from TrainingContext (unchanged), so they
+          are completely unaffected by this pagination.
+      ─────────────────────────────────────────────────────────────────────── */}
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <h3 className="font-bold text-base">Histórico de estações</h3>
-          <span className="text-xs text-muted-foreground">
-            {filtered.length} de {history.length}
-          </span>
+          {listTotalCount > 0 && (
+            <span className="text-xs text-muted-foreground">
+              {pagedItems.length} de {listTotalCount}
+            </span>
+          )}
         </div>
 
         {/* FILTROS */}
@@ -405,65 +475,133 @@ export default function Progresso() {
         </div>
 
         <div className="flex flex-col gap-3">
-          {!isLoadingHistory && filtered.length === 0 && (
+          {/* Initial loading skeleton */}
+          {isLoadingList && (
+            <>
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="rounded-2xl bg-muted/40 border border-border/40 p-5 flex items-center gap-4 animate-pulse"
+                >
+                  <div className="w-12 h-12 rounded-xl bg-muted/70 shrink-0" />
+                  <div className="flex-1 flex flex-col gap-2">
+                    <div className="h-4 w-2/3 rounded bg-muted/70" />
+                    <div className="h-3 w-1/2 rounded bg-muted/50" />
+                  </div>
+                  <div className="w-12 h-8 rounded bg-muted/70 shrink-0" />
+                </div>
+              ))}
+            </>
+          )}
+
+          {/* Empty state */}
+          {!isLoadingList && pagedItems.length === 0 && (
             <div className="rounded-2xl border border-dashed border-border/60 p-10 text-center text-sm text-muted-foreground">
-              {history.length === 0
+              {listTotalCount === 0 && areaFilter === "Todas" && roleFilter === "Todos"
                 ? "Você ainda não salvou nenhuma estação. Complete uma estação e clique em Salvar."
                 : "Nenhuma estação encontrada com esses filtros."}
             </div>
           )}
-          {filtered.map((s, i) => (
-            <motion.div
-              key={s.id}
-              initial={{ opacity: 0, y: 8 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.25, delay: i * 0.03 }}
-              whileHover={{ y: -2 }}
-              className="rounded-2xl backdrop-blur-sm bg-white/70 dark:bg-slate-900/60 border border-border/60 p-4 sm:p-5 shadow-sm hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4"
-            >
-              <div className={`shrink-0 w-12 h-12 rounded-xl flex items-center justify-center ${
-                s.role === "medico"
-                  ? "bg-blue-500/10 text-blue-600 dark:text-blue-300"
-                  : "bg-violet-500/10 text-violet-600 dark:text-violet-300"
-              }`}>
-                {s.role === "medico" ? <Stethoscope className="w-5 h-5" /> : <UserRound className="w-5 h-5" />}
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="font-semibold text-sm sm:text-base leading-tight truncate">
-                  {s.checklistTitle}
+
+          {/* Session cards */}
+          {!isLoadingList &&
+            pagedItems.map((s, i) => (
+              <motion.div
+                key={s.id}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: Math.min(i % PAGE_SIZE, 5) * 0.04 }}
+                whileHover={{ y: -2 }}
+                className="rounded-2xl backdrop-blur-sm bg-white/70 dark:bg-slate-900/60 border border-border/60 p-4 sm:p-5 shadow-sm hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4"
+              >
+                <div className={`shrink-0 w-12 h-12 rounded-xl flex items-center justify-center ${
+                  s.role === "medico"
+                    ? "bg-blue-500/10 text-blue-600 dark:text-blue-300"
+                    : "bg-violet-500/10 text-violet-600 dark:text-violet-300"
+                }`}>
+                  {s.role === "medico" ? <Stethoscope className="w-5 h-5" /> : <UserRound className="w-5 h-5" />}
                 </div>
-                <div className="text-xs text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-1">
-                  <span>com {s.partnerName}</span>
-                  <span className="opacity-70">· {s.role === "medico" ? "Médico" : "Paciente"}</span>
-                  {s.tempoMin > 0 && (
-                    <span className="opacity-70">· {s.tempoMin} min</span>
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold text-sm sm:text-base leading-tight truncate">
+                    {s.checklistTitle}
+                  </div>
+                  <div className="text-xs text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                    <span>com {s.partnerName}</span>
+                    <span className="opacity-70">· {s.role === "medico" ? "Médico" : "Paciente"}</span>
+                    {s.tempoMin > 0 && (
+                      <span className="opacity-70">· {s.tempoMin} min</span>
+                    )}
+                    <span className="opacity-70">· {formatDateBR(s.endedAt)}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 sm:flex-col sm:items-end sm:gap-1 shrink-0">
+                  <div className="text-right">
+                    <div className="text-xl font-extrabold tabular-nums text-gradient-primary leading-none">
+                      {nota10(s).toFixed(2)}
+                    </div>
+                    <div className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground mt-0.5">
+                      de 10.00
+                    </div>
+                  </div>
+                  {s.checklistId && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleRepeat(s)}
+                      className="rounded-xl"
+                    >
+                      <Repeat2 className="w-4 h-4 mr-1.5" />
+                      Repetir
+                    </Button>
                   )}
-                  <span className="opacity-70">· {formatDateBR(s.endedAt)}</span>
                 </div>
-              </div>
-              <div className="flex items-center gap-3 sm:flex-col sm:items-end sm:gap-1 shrink-0">
-                <div className="text-right">
-                  <div className="text-xl font-extrabold tabular-nums text-gradient-primary leading-none">
-                    {nota10(s).toFixed(2)}
+              </motion.div>
+            ))}
+
+          {/* Load more skeleton — shown while fetching next page */}
+          {isLoadingMore && (
+            <>
+              {Array.from({ length: 3 }).map((_, i) => (
+                <div
+                  key={`more-${i}`}
+                  className="rounded-2xl bg-muted/40 border border-border/40 p-5 flex items-center gap-4 animate-pulse"
+                >
+                  <div className="w-12 h-12 rounded-xl bg-muted/70 shrink-0" />
+                  <div className="flex-1 flex flex-col gap-2">
+                    <div className="h-4 w-2/3 rounded bg-muted/70" />
+                    <div className="h-3 w-1/2 rounded bg-muted/50" />
                   </div>
-                  <div className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground mt-0.5">
-                    de 10.00
-                  </div>
+                  <div className="w-12 h-8 rounded bg-muted/70 shrink-0" />
                 </div>
-                {s.checklistId && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleRepeat(s)}
-                    className="rounded-xl"
-                  >
-                    <Repeat2 className="w-4 h-4 mr-1.5" />
-                    Repetir
-                  </Button>
-                )}
-              </div>
-            </motion.div>
-          ))}
+              ))}
+            </>
+          )}
+
+          {/* Carregar Mais button — hidden when no more pages */}
+          {!isLoadingList && listHasMore && (
+            <Button
+              variant="outline"
+              onClick={handleLoadMore}
+              disabled={isLoadingMore}
+              className="w-full h-12 rounded-2xl border-border/60 text-sm font-semibold mt-1"
+            >
+              {isLoadingMore ? (
+                <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+              ) : (
+                <ChevronDown className="w-4 h-4 mr-2" />
+              )}
+              {isLoadingMore ? "Carregando..." : "Carregar Mais"}
+            </Button>
+          )}
+
+          {/* End-of-list marker */}
+          {!isLoadingList && !listHasMore && pagedItems.length > 0 && (
+            <p className="text-center text-xs text-muted-foreground py-2">
+              {pagedItems.length === 1
+                ? "1 estação exibida"
+                : `Todas as ${pagedItems.length} estações exibidas`}
+            </p>
+          )}
         </div>
       </div>
     </div>
