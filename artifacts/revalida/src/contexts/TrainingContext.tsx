@@ -30,7 +30,7 @@ import {
   pauseSession,
   resumeSession,
 } from "@/lib/multiplayerSessionService";
-import { fetchProfile } from "@/lib/profileService";
+import { fetchPublicProfile } from "@/lib/profileService";
 import { trackEvent } from "@/lib/analyticsService";
 import { useSessionHeartbeat } from "@/hooks/useSessionHeartbeat";
 import { evaluateAutomaticTitles } from "@/lib/titleService";
@@ -583,9 +583,11 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
           return;
         }
 
-        // Resolve partner name — await aqui quebra o microtask; por isso
-        // isRestoringSession deve permanecer true até DEPOIS deste await.
-        const partnerProfile = await fetchProfile(partnerId);
+        // Resolve partner name via profiles_public (SECURITY DEFINER view) so
+        // the cross-user read works after migration 012 locked the profiles
+        // table to own-row only.  fetchPublicProfile never throws — it returns
+        // null on error, which is handled gracefully below.
+        const partnerProfile = await fetchPublicProfile(partnerId);
 
         // Verificar cancelamento APÓS o await (ponto de risco de race condition)
         if (cancelled) return;
@@ -615,6 +617,13 @@ export function TrainingProvider({ children }: { children: React.ReactNode }) {
             checklistId: session.checklist_id,
             tempoMin: session.duration_minutes as 8 | 9 | 10,
           });
+          // CRITICAL: populate checklistDetailMapRef before the station
+          // renders.  Without this await, getActiveChecklist() returns null
+          // → Estacao.tsx line `if (!checklist || !role) return null` fires
+          // → blank dark screen.  hydrateStation is idempotent (cached after
+          // first fetch) so calling it here is safe and fast on re-entry.
+          await hydrateStation(session.checklist_id);
+          if (cancelled) return;
         }
 
         if (myRole) setRole(myRole);
