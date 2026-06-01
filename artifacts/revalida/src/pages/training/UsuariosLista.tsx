@@ -31,9 +31,14 @@ async function fetchRealUserData(
 ): Promise<Record<string, RealUserData>> {
   if (userIds.length === 0) return {};
 
+  // Uses profiles_public (security-barrier view) instead of profiles directly.
+  // After migration 012 the profiles table is RLS-locked to own-row only, so
+  // querying it for other users' data silently returns empty. profiles_public
+  // runs via a SECURITY DEFINER function that bypasses RLS and is safe by
+  // design (no LGPD-sensitive columns are exposed).
   const [profilesResult, sessionsResult] = await Promise.all([
     supabase
-      .from("profiles")
+      .from("profiles_public")
       .select("id, name, display_name, avg_rating, rating_count, avatar_url")
       .in("id", userIds),
     supabase
@@ -310,7 +315,7 @@ export default function UsuariosLista() {
                     )}
                   </div>
                   <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
-                    {displayRating > 0 && (
+                    {displayRating > 0 ? (
                       <>
                         <span className="flex items-center gap-0.5 text-amber-500">
                           <Star className="w-3 h-3 fill-current" />
@@ -320,6 +325,13 @@ export default function UsuariosLista() {
                               ({realData[u.id]?.ratingCount})
                             </span>
                           )}
+                        </span>
+                        <span className="opacity-60">·</span>
+                      </>
+                    ) : u.isReal && (
+                      <>
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 uppercase tracking-wide">
+                          Novo
                         </span>
                         <span className="opacity-60">·</span>
                       </>

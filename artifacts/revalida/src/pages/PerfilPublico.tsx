@@ -3,7 +3,7 @@ import { useParams, useLocation } from "wouter";
 import { ChevronLeft, Star, Zap, Flame, BookOpen, Trophy, MapPin, Loader2, UserCircle } from "lucide-react";
 import { UserAvatar } from "@/components/users/UserAvatar";
 import { motion } from "framer-motion";
-import { fetchProfile, type Profile } from "@/lib/profileService";
+import { fetchPublicProfile, type PublicProfile } from "@/lib/profileService";
 import { supabase } from "@/lib/supabase";
 import { getLevelInfo } from "@/lib/levelSystem";
 import { getEquippedTitle, type DbTitle } from "@/lib/titleService";
@@ -94,7 +94,7 @@ export default function PerfilPublico() {
   const userId = params.userId;
   const [, setLocation] = useLocation();
 
-  const [profile, setProfile] = useState<Profile | null>(null);
+  const [profile, setProfile] = useState<PublicProfile | null>(null);
   const [extra, setExtra] = useState<ExtraData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -107,7 +107,7 @@ export default function PerfilPublico() {
     setNotFound(false);
 
     Promise.all([
-      fetchProfile(userId),
+      fetchPublicProfile(userId),
       fetchExtra(userId),
       getEquippedTitle(userId).catch(() => null),
       fetchUserAchievements(userId).catch(() => [] as (DbUserAchievement & { achievement: DbAchievement })[]),
@@ -123,7 +123,7 @@ export default function PerfilPublico() {
     const handleRatingsUpdated = (e: Event) => {
       const detail = (e as CustomEvent<{ ratedId: string }>).detail;
       if (!userId || (detail?.ratedId && detail.ratedId !== userId)) return;
-      Promise.all([fetchProfile(userId), fetchExtra(userId)]).then(([prof, ext]) => {
+      Promise.all([fetchPublicProfile(userId), fetchExtra(userId)]).then(([prof, ext]) => {
         if (prof) { setProfile(prof); setExtra(ext); }
       });
     };
@@ -159,7 +159,7 @@ export default function PerfilPublico() {
 
   const displayName = profile.display_name?.trim() || profile.name?.trim() || "Usuário";
   const levelInfo = getLevelInfo(profile.xp_total ?? 0);
-  const hasRating = (profile.avg_rating ?? 0) > 0;
+  const hasRating = (profile.avg_partner_rating ?? 0) > 0;
 
   return (
     <div className="min-h-[100dvh] bg-background text-foreground">
@@ -207,13 +207,13 @@ export default function PerfilPublico() {
 
             {hasRating && (
               <div className="flex items-center gap-2 mt-2">
-                <StarRating value={profile.avg_rating!} />
+                <StarRating value={profile.avg_partner_rating!} />
                 <span className="text-sm font-bold tabular-nums text-amber-600 dark:text-amber-400">
-                  {profile.avg_rating!.toFixed(2)}
+                  {profile.avg_partner_rating!.toFixed(2)}
                 </span>
-                {profile.rating_count != null && profile.rating_count > 0 && (
+                {profile.total_reviews_count != null && profile.total_reviews_count > 0 && (
                   <span className="text-xs text-muted-foreground">
-                    ({profile.rating_count} {profile.rating_count === 1 ? "avaliação" : "avaliações"})
+                    ({profile.total_reviews_count} {profile.total_reviews_count === 1 ? "avaliação" : "avaliações"})
                   </span>
                 )}
               </div>
@@ -281,13 +281,13 @@ export default function PerfilPublico() {
             </h2>
             <div className="flex items-center gap-4">
               <span className="text-5xl font-extrabold tabular-nums text-amber-500">
-                {profile.avg_rating!.toFixed(1)}
+                {profile.avg_partner_rating!.toFixed(1)}
               </span>
               <div className="flex flex-col gap-1">
-                <StarRating value={profile.avg_rating!} />
+                <StarRating value={profile.avg_partner_rating!} />
                 <span className="text-sm text-muted-foreground">
-                  Baseado em {profile.rating_count ?? 0}{" "}
-                  {profile.rating_count === 1 ? "sessão avaliada" : "sessões avaliadas"}
+                  Baseado em {profile.total_reviews_count ?? 0}{" "}
+                  {profile.total_reviews_count === 1 ? "sessão avaliada" : "sessões avaliadas"}
                 </span>
               </div>
             </div>

@@ -24,6 +24,26 @@ export interface Profile {
   updated_at: string;
 }
 
+/**
+ * LGPD-safe public subset of a profile — read from `profiles_public` view.
+ * Does NOT include email, phone, birth_date, or administrative columns.
+ * Uses intent-revealing names: avg_partner_rating / total_reviews_count.
+ */
+export interface PublicProfile {
+  id: string;
+  name: string;
+  display_name: string | null;
+  nivel: number;
+  avatar_url: string | null;
+  xp_total: number;
+  streak_atual: number;
+  city_uf: string | null;
+  country: string | null;
+  avg_partner_rating: number | null;
+  total_reviews_count: number | null;
+  created_at: string;
+}
+
 export type ProfileUpsertInput = {
   id: string;
   email: string;
@@ -46,6 +66,29 @@ export async function fetchProfile(userId: string): Promise<Profile | null> {
     return null;
   }
   return data as Profile | null;
+}
+
+/**
+ * Fetches a LGPD-safe public profile for ANY user via the `profiles_public`
+ * security-barrier view. Unlike fetchProfile(), this works across RLS
+ * boundaries — the view's SECURITY DEFINER function bypasses the
+ * own-row-only restriction on the underlying profiles table.
+ *
+ * Use this for cross-user reads: public profile pages, lobby enrichment, etc.
+ */
+export async function fetchPublicProfile(userId: string): Promise<PublicProfile | null> {
+  const { data, error } = await supabase
+    .from("profiles_public")
+    .select(
+      "id, name, display_name, nivel, avatar_url, xp_total, streak_atual, city_uf, country, avg_partner_rating, total_reviews_count, created_at",
+    )
+    .eq("id", userId)
+    .maybeSingle();
+  if (error) {
+    console.error("[profileService] fetchPublicProfile error", error);
+    return null;
+  }
+  return data as PublicProfile | null;
 }
 
 /**
